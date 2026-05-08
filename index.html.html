@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Verb 3 Showdown</title>
+    
+    <!-- Load Tailwind CSS for styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        theme: {
+          extend: {
+            animation: {
+              'fade-in-up': 'fadeInUp 0.4s ease-out forwards',
+            },
+            keyframes: {
+              fadeInUp: {
+                '0%': { opacity: '0', transform: 'translateY(20px)' },
+                '100%': { opacity: '1', transform: 'translateY(0)' },
+              }
+            }
+          }
+        }
+      }
+    </script>
+
+    <!-- Load React and Babel for functionality -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="bg-slate-100 text-gray-900 font-sans selection:bg-indigo-200 h-screen w-screen overflow-hidden">
+    <div id="root" class="h-full w-full"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+
+        // Custom Web Audio Engine for self-contained, instant sound effects
+        const audioEngine = {
+          sfxCtx: null,
+          startBGM: null,
+          gameBGM: null,
+          isMuted: true,
+          initialized: false,
+
+          init() {
+            if (this.initialized) return;
+            try {
+              this.sfxCtx = new (window.AudioContext || window.webkitAudioContext)();
+              
+              // Public domain upbeat tracks from Kevin MacLeod (hosted reliably on Wikimedia Commons)
+              this.startBGM = new Audio("https://upload.wikimedia.org/wikipedia/commons/5/5b/Kevin_MacLeod_-_Fluffing_a_Duck.ogg");
+              this.startBGM.loop = true;
+              this.startBGM.volume = 0.25;
+              
+              this.gameBGM = new Audio("https://upload.wikimedia.org/wikipedia/commons/1/11/Kevin_MacLeod_-_Monkeys_Spinning_Monkeys.ogg");
+              this.gameBGM.loop = true;
+              this.gameBGM.volume = 0.15;
+              
+              this.initialized = true;
+            } catch(e) { console.error("Audio init failed", e); }
+          },
+          
+          playTone(freq, type, duration, vol=0.5, delay=0, slideTo=null) {
+            if (this.isMuted || !this.sfxCtx) return;
+            try {
+              if (this.sfxCtx.state === 'suspended') this.sfxCtx.resume();
+              const osc = this.sfxCtx.createOscillator();
+              const gain = this.sfxCtx.createGain();
+              osc.type = type;
+              osc.connect(gain);
+              gain.connect(this.sfxCtx.destination);
+              
+              const start = this.sfxCtx.currentTime + delay;
+              osc.frequency.setValueAtTime(freq, start);
+              if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, start + duration);
+              
+              gain.gain.setValueAtTime(vol, start);
+              gain.gain.exponentialRampToValueAtTime(0.01, start + duration);
+              
+              osc.start(start);
+              osc.stop(start + duration);
+            } catch(e){}
+          },
+          
+          click() { this.playTone(600, 'sine', 0.1, 0.1); },
+          right() { 
+            this.playTone(440, 'square', 0.1, 0.05); 
+            this.playTone(554, 'square', 0.1, 0.05, 0.1); 
+            this.playTone(659, 'square', 0.2, 0.05, 0.2); 
+          },
+          wrong() { this.playTone(300, 'sawtooth', 0.3, 0.05, 0, 150); },
+          tick() { this.playTone(1000, 'sine', 0.05, 0.02); },
+          timeUp() { this.playTone(150, 'sawtooth', 0.6, 0.05, 0, 100); },
+          showAnswer() { this.playTone(600, 'sine', 0.2, 0.05, 0, 1200); },
+          nextWord() { this.playTone(400, 'sine', 0.15, 0.05, 0, 600); },
+          start() { 
+            this.playTone(523.25, 'square', 0.1, 0.05); 
+            this.playTone(659.25, 'square', 0.1, 0.05, 0.1); 
+            this.playTone(783.99, 'square', 0.2, 0.05, 0.2); 
+            this.playTone(1046.50, 'square', 0.4, 0.05, 0.4); 
+          },
+          winner() {
+            [0, 0.15, 0.3].forEach((delay) => this.playTone(523.25, 'square', 0.1, 0.05, delay));
+            this.playTone(415.30, 'square', 0.3, 0.05, 0.45); 
+            this.playTone(466.16, 'square', 0.3, 0.05, 0.75); 
+            this.playTone(523.25, 'square', 0.6, 0.05, 1.05); 
+          },
+          updateBGM(gameState, muted) {
+            this.isMuted = muted;
+            if (!this.initialized && !muted) this.init();
+            
+            if (muted || !this.initialized) {
+              if (this.startBGM) this.startBGM.pause();
+              if (this.gameBGM) this.gameBGM.pause();
+              return;
+            }
+            
+            try {
+              if (gameState === 'start') {
+                this.gameBGM.pause();
+                this.startBGM.play().catch(e=>{});
+              } else if (gameState === 'playing') {
+                this.startBGM.pause();
+                this.gameBGM.play().catch(e=>{});
+              } else {
+                this.startBGM.pause();
+                this.gameBGM.pause();
+              }
+            } catch(e){}
+          }
+        };
+
+        const WORD_LIST = [
+          { v1: 'awake', v3: 'awoken' },
+          { v1: 'arise', v3: 'arisen' },
+          { v1: 'beat', v3: 'beaten' },
+          { v1: 'be', v3: 'been' },
+          { v1: 'become', v3: 'become' },
+          { v1: 'begin', v3: 'begun' },
+          { v1: 'bend', v3: 'bent' },
+          { v1: 'break', v3: 'broken' },
+          { v1: 'bring', v3: 'brought' },
+          { v1: 'buy', v3: 'bought' },
+          { v1: 'burn', v3: 'burned' },
+          { v1: 'catch', v3: 'caught' },
+          { v1: 'choose', v3: 'chosen' },
+          { v1: 'come', v3: 'come' },
+          { v1: 'do', v3: 'done' },
+          { v1: 'draw', v3: 'drawn' },
+          { v1: 'dream', v3: 'dreamed' },
+          { v1: 'drink', v3: 'drunk' },
+          { v1: 'drive', v3: 'driven' },
+          { v1: 'eat', v3: 'eaten' },
+          { v1: 'feel', v3: 'felt' },
+          { v1: 'fight', v3: 'fought' },
+          { v1: 'find', v3: 'found' },
+          { v1: 'fly', v3: 'flown' },
+          { v1: 'forget', v3: 'forgotten' },
+          { v1: 'get', v3: 'gotten' },
+          { v1: 'give', v3: 'given' },
+          { v1: 'grow', v3: 'grown' },
+          { v1: 'go', v3: 'gone' },
+          { v1: 'have', v3: 'had' },
+          { v1: 'hear', v3: 'heard' },
+          { v1: 'hold', v3: 'held' },
+          { v1: 'hurt', v3: 'hurt' },
+          { v1: 'keep', v3: 'kept' },
+          { v1: 'know', v3: 'known' },
+          { v1: 'lead', v3: 'led' },
+          { v1: 'leave', v3: 'left' },
+          { v1: 'lose', v3: 'lost' },
+          { v1: 'make', v3: 'made' },
+          { v1: 'meet', v3: 'met' },
+          { v1: 'pay', v3: 'paid' },
+          { v1: 'read', v3: 'read' },
+          { v1: 'ride', v3: 'ridden' },
+          { v1: 'ring', v3: 'rung' },
+          { v1: 'rise', v3: 'risen' },
+          { v1: 'run', v3: 'run' },
+          { v1: 'say', v3: 'said' },
+          { v1: 'show', v3: 'shown' },
+          { v1: 'see', v3: 'seen' },
+          { v1: 'seek', v3: 'sought' },
+          { v1: 'sing', v3: 'sung' },
+          { v1: 'sit', v3: 'sat' },
+          { v1: 'sleep', v3: 'slept' },
+          { v1: 'speak', v3: 'spoken' },
+          { v1: 'steal', v3: 'stolen' },
+          { v1: 'stick', v3: 'stuck' },
+          { v1: 'strike', v3: 'struck' },
+          { v1: 'swear', v3: 'sworn' },
+          { v1: 'swim', v3: 'swum' },
+          { v1: 'take', v3: 'taken' },
+          { v1: 'teach', v3: 'taught' },
+          { v1: 'tear', v3: 'torn' },
+          { v1: 'think', v3: 'thought' },
+          { v1: 'throw', v3: 'thrown' },
+          { v1: 'wake', v3: 'woken' },
+          { v1: 'wear', v3: 'worn' },
+          { v1: 'win', v3: 'won' },
+          { v1: 'write', v3: 'written' },
+          { v1: 'bite', v3: 'bitten' },
+          { v1: 'blow', v3: 'blown' },
+          { v1: 'hide', v3: 'hidden' },
+          { v1: 'lay', v3: 'laid' },
+          { v1: 'lie', v3: 'lain' },
+          { v1: 'tell', v3: 'told' },
+          { v1: 'freeze', v3: 'frozen' },
+          { v1: 'mean', v3: 'meant' },
+          { v1: 'feed', v3: 'fed' },
+          { v1: 'mistake', v3: 'mistaken' },
+          { v1: 'sting', v3: 'stung' },
+          { v1: 'deal', v3: 'dealt' },
+          { v1: 'dig', v3: 'dug' },
+          { v1: 'cling', v3: 'clung' },
+          { v1: 'build', v3: 'built' },
+          { v1: 'understand', v3: 'understood' },
+          { v1: 'cost', v3: 'cost' },
+          { v1: 'cut', v3: 'cut' },
+          { v1: 'hit', v3: 'hit' },
+          { v1: 'let', v3: 'let' },
+          { v1: 'put', v3: 'put' },
+          { v1: 'quit', v3: 'quit' },
+          { v1: 'set', v3: 'set' },
+          { v1: 'shut', v3: 'shut' },
+          { v1: 'split', v3: 'split' },
+          { v1: 'spread', v3: 'spread' },
+          { v1: 'forbid', v3: 'forbidden' },
+          { v1: 'forgive', v3: 'forgiven' },
+          { v1: 'shake', v3: 'shaken' },
+          { v1: 'shrink', v3: 'shrunk' },
+          { v1: 'sink', v3: 'sunk' },
+          { v1: 'spring', v3: 'sprung' },
+          { v1: 'stink', v3: 'stunk' },
+          { v1: 'sweep', v3: 'swept' },
+          { v1: 'weep', v3: 'wept' },
+          { v1: 'bleed', v3: 'bled' },
+          { v1: 'breed', v3: 'bred' },
+          { v1: 'flee', v3: 'fled' },
+          { v1: 'shoot', v3: 'shot' },
+          { v1: 'light', v3: 'lit' },
+          { v1: 'slide', v3: 'slid' },
+          { v1: 'hang', v3: 'hung' },
+          { v1: 'spin', v3: 'spun' },
+          { v1: 'bind', v3: 'bound' },
+          { v1: 'grind', v3: 'ground' },
+          { v1: 'wind', v3: 'wound' }
+        ];
+
+        function VerbShowdownGame() {
+          const [soundEnabled, setSoundEnabled] = useState(false);
+          const [hasStarted, setHasStarted] = useState(false);
+          const [team1Score, setTeam1Score] = useState(0);
+          const [team2Score, setTeam2Score] = useState(0);
+          const [currentWordIndex, setCurrentWordIndex] = useState(0);
+          const [showAnswer, setShowAnswer] = useState(false);
+          const [isGameOver, setIsGameOver] = useState(false);
+          
+          // Turn State
+          const [currentTurn, setCurrentTurn] = useState(1);
+
+          // Word Timer
+          const [timeLeft, setTimeLeft] = useState(10);
+          const [isTimerRunning, setIsTimerRunning] = useState(false); 
+          
+          // Global Game Timer
+          const [gameDurationMinutes, setGameDurationMinutes] = useState(5);
+          const [globalTimeLeft, setGlobalTimeLeft] = useState(0);
+
+          const [gameWords, setGameWords] = useState([]);
+
+          const toggleSound = () => {
+            audioEngine.init();
+            audioEngine.click();
+            setSoundEnabled(!soundEnabled);
+          };
+
+          useEffect(() => {
+            const shuffledWords = [...WORD_LIST].sort(() => Math.random() - 0.5);
+            setGameWords(shuffledWords);
+          }, []);
+
+          // Sync Background Music State
+          useEffect(() => {
+            let gameState = 'start';
+            if (hasStarted && !isGameOver) gameState = 'playing';
+            if (isGameOver) gameState = 'over';
+            audioEngine.updateBGM(gameState, !soundEnabled);
+          }, [hasStarted, isGameOver, soundEnabled]);
+
+          // Word 10-second Timer Effect
+          useEffect(() => {
+            let timer;
+            if (hasStarted && isTimerRunning && !showAnswer) {
+              timer = setInterval(() => {
+                setTimeLeft((prev) => {
+                  if (prev <= 0) return 0;
+                  const newTime = prev - 1;
+                  if (newTime > 0) audioEngine.tick();
+                  if (newTime === 0) audioEngine.timeUp();
+                  return newTime;
+                });
+              }, 1000);
+            }
+            return () => clearInterval(timer);
+          }, [hasStarted, isTimerRunning, showAnswer]);
+
+          // Stop Timer Running State cleanly when it hits 0
+          useEffect(() => {
+            if (timeLeft === 0) setIsTimerRunning(false);
+          }, [timeLeft]);
+
+          // Global Game Total Duration Effect
+          useEffect(() => {
+            if (!hasStarted || isGameOver) return;
+            const globalTimer = setInterval(() => {
+              setGlobalTimeLeft((prev) => (prev <= 1 ? 0 : prev - 1));
+            }, 1000);
+            return () => clearInterval(globalTimer);
+          }, [hasStarted, isGameOver]);
+
+          // Check for Game Finish
+          useEffect(() => {
+            if (hasStarted && !isGameOver && globalTimeLeft === 0) {
+              audioEngine.winner();
+              setIsGameOver(true);
+            }
+          }, [globalTimeLeft, hasStarted, isGameOver]);
+
+          const startGame = () => {
+            audioEngine.start();
+            setGlobalTimeLeft(gameDurationMinutes * 60);
+            setCurrentTurn(Math.random() < 0.5 ? 1 : 2); // Randomize who goes first
+            setHasStarted(true);
+            setIsTimerRunning(true);
+          };
+
+          const handleShowAnswer = () => {
+            audioEngine.showAnswer();
+            setShowAnswer(true);
+            setIsTimerRunning(false);
+          };
+
+          const nextWord = () => {
+            audioEngine.nextWord();
+            if (currentWordIndex < gameWords.length - 1) {
+              setCurrentWordIndex(currentWordIndex + 1);
+              setShowAnswer(false);
+              setTimeLeft(10);
+              setCurrentTurn(prevTurn => prevTurn === 1 ? 2 : 1); // Alternate turns
+              setIsTimerRunning(true);
+            } else {
+              audioEngine.winner();
+              setIsGameOver(true);
+            }
+          };
+
+          const handleCorrect = (team) => {
+            audioEngine.right();
+            if (team === 1) setTeam1Score(team1Score + 1);
+            if (team === 2) setTeam2Score(team2Score + 1);
+            setShowAnswer(true);
+            setIsTimerRunning(false);
+          };
+
+          const handleWrong = (team) => {
+            audioEngine.wrong();
+            if (team === 1) setTeam2Score(team2Score + 1);
+            if (team === 2) setTeam1Score(team1Score + 1);
+            setShowAnswer(true);
+            setIsTimerRunning(false);
+          };
+
+          const finishEarly = () => {
+            audioEngine.winner();
+            setIsGameOver(true);
+          };
+
+          const resetGame = () => {
+            audioEngine.click();
+            setTeam1Score(0);
+            setTeam2Score(0);
+            setCurrentWordIndex(0);
+            setShowAnswer(false);
+            setIsGameOver(false);
+            setTimeLeft(10);
+            setCurrentTurn(1);
+            setHasStarted(false); 
+            setIsTimerRunning(false);
+            setGlobalTimeLeft(0);
+            setGameWords([...WORD_LIST].sort(() => Math.random() - 0.5));
+          };
+
+          const formatGlobalTime = (seconds) => {
+            const m = Math.floor(seconds / 60);
+            const s = seconds % 60;
+            return `${m}:${s < 10 ? '0' : ''}${s}`;
+          };
+
+          // Top Left Sound Toggle UI
+          const SoundToggle = () => (
+            <button 
+              onClick={toggleSound}
+              className={`absolute top-2 left-2 md:top-4 md:left-4 z-50 px-3 py-1.5 md:px-4 md:py-2 rounded-full font-bold shadow-md transition-all flex items-center gap-2 text-[10px] md:text-sm ${soundEnabled ? 'bg-indigo-600 text-white' : 'bg-white text-gray-500 border-2 border-gray-200'}`}
+            >
+              {soundEnabled ? '🔊 Sound On' : '🔇 Sound Off'}
+            </button>
+          );
+
+          const renderScoreboard = () => (
+            <div className="flex justify-between items-center bg-white rounded-xl shadow-sm p-2 md:p-3 mb-2 w-full max-w-4xl mx-auto border-2 border-indigo-100 shrink-0 mt-8 md:mt-0">
+              <div className={`flex items-center gap-2 md:gap-4 bg-blue-50 py-1.5 px-2 md:px-3 rounded-lg border-2 transition-all ${currentTurn === 1 ? 'border-blue-400 shadow-md ring-2 ring-blue-200' : 'border-blue-100 opacity-80'}`}>
+                <h2 className="text-xs md:text-base font-extrabold text-blue-600 hidden sm:block">🔵 Team 1</h2>
+                <button onClick={() => { audioEngine.click(); setTeam1Score(Math.max(0, team1Score - 1)); }} className="w-6 h-6 md:w-8 md:h-8 bg-blue-200 rounded-full text-blue-700 font-bold hover:bg-blue-300 flex items-center justify-center text-sm">-</button>
+                <span className="text-xl md:text-3xl font-black text-blue-800 w-6 md:w-12 text-center">{team1Score}</span>
+                <button onClick={() => { audioEngine.click(); setTeam1Score(team1Score + 1); }} className="w-6 h-6 md:w-8 md:h-8 bg-blue-200 rounded-full text-blue-700 font-bold hover:bg-blue-300 flex items-center justify-center text-sm">+</button>
+              </div>
+
+              <div className="flex flex-col items-center justify-center px-1 md:px-2">
+                <span className="text-gray-400 font-bold tracking-widest uppercase text-[10px] leading-none">Score</span>
+                <span className="text-base md:text-xl font-black text-indigo-300 leading-none">VS</span>
+              </div>
+
+              <div className={`flex items-center gap-2 md:gap-4 bg-red-50 py-1.5 px-2 md:px-3 rounded-lg border-2 transition-all ${currentTurn === 2 ? 'border-red-400 shadow-md ring-2 ring-red-200' : 'border-red-100 opacity-80'}`}>
+                <button onClick={() => { audioEngine.click(); setTeam2Score(Math.max(0, team2Score - 1)); }} className="w-6 h-6 md:w-8 md:h-8 bg-red-200 rounded-full text-red-700 font-bold hover:bg-red-300 flex items-center justify-center text-sm">-</button>
+                <span className="text-xl md:text-3xl font-black text-red-800 w-6 md:w-12 text-center">{team2Score}</span>
+                <button onClick={() => { audioEngine.click(); setTeam2Score(team2Score + 1); }} className="w-6 h-6 md:w-8 md:h-8 bg-red-200 rounded-full text-red-700 font-bold hover:bg-red-300 flex items-center justify-center text-sm">+</button>
+                <h2 className="text-xs md:text-base font-extrabold text-red-600 hidden sm:block">Team 2 🔴</h2>
+              </div>
+            </div>
+          );
+
+          if (gameWords.length === 0) return <div className="flex h-screen items-center justify-center text-xl">Loading...</div>;
+
+          if (!hasStarted) {
+            return (
+              <div className="h-screen bg-gradient-to-br from-indigo-500 via-purple-500 to-pink-500 flex flex-col items-center justify-center p-4 font-sans overflow-hidden">
+                <SoundToggle />
+                <div className="bg-white p-4 md:p-8 rounded-3xl shadow-2xl text-center max-w-3xl w-full flex flex-col max-h-[95vh]">
+                  <h1 className="text-3xl sm:text-4xl md:text-6xl font-black text-transparent bg-clip-text bg-gradient-to-r from-indigo-600 to-purple-600 mb-2 md:mb-4 shrink-0">
+                    Verb 3 Showdown 🏆
+                  </h1>
+                  
+                  <div className="text-left bg-indigo-50 p-3 md:p-6 rounded-2xl border-2 border-indigo-100 mb-4 shadow-inner overflow-y-auto flex-1 min-h-0">
+                    <h2 className="text-lg md:text-xl font-bold text-indigo-900 mb-2">How to Play:</h2>
+                    <ul className="space-y-2 text-sm sm:text-base md:text-lg text-indigo-800 font-medium">
+                      <li className="flex items-start gap-2"><span className="text-base md:text-lg">1️⃣</span> <span>Divide the class into two teams: <strong>Team 1 (Blue)</strong> and <strong>Team 2 (Red)</strong>.</span></li>
+                      <li className="flex items-start gap-2"><span className="text-base md:text-lg">2️⃣</span> <span>A Base Verb (V1) will appear on the screen. Teams take turns guessing!</span></li>
+                      <li className="flex items-start gap-2"><span className="text-base md:text-lg">3️⃣</span> <span>Raise your hand and shout the correct <strong>Past Participle (Verb 3)</strong>.</span></li>
+                      <li className="flex items-start gap-2"><span className="text-base md:text-lg">4️⃣</span> <span><strong>Correct Answer:</strong> Your team gets 1 point! ✅</span></li>
+                      <li className="flex items-start gap-2"><span className="text-base md:text-lg">5️⃣</span> <span><strong>Wrong Answer:</strong> The <em>OTHER</em> team gets 1 point! ❌</span></li>
+                      <li className="flex items-start gap-2"><span className="text-base md:text-lg">⏱️</span> <span>You have <strong>10 seconds</strong> to answer per word!</span></li>
+                    </ul>
+                  </div>
+
+                  <div className="shrink-0 mb-4 md:mb-6 w-full">
+                    <h3 className="text-indigo-900 font-bold mb-2 text-sm md:text-base">⏳ Select Game Duration:</h3>
+                    <div className="flex justify-center gap-2 md:gap-4">
+                      {[5, 10, 15, 20].map(mins => (
+                        <button
+                          key={mins}
+                          onClick={() => { audioEngine.click(); setGameDurationMinutes(mins); }}
+                          className={`px-3 py-1.5 md:px-5 md:py-2 rounded-full font-bold text-sm md:text-base transition-colors border-2 ${gameDurationMinutes === mins ? 'bg-indigo-600 text-white border-indigo-600 shadow-md transform scale-105' : 'bg-white text-indigo-600 border-indigo-200 hover:border-indigo-400'}`}
+                        >
+                          {mins} min
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button 
+                    onClick={startGame}
+                    className="shrink-0 px-6 py-3 md:px-8 md:py-4 bg-gradient-to-r from-yellow-400 to-yellow-500 hover:from-yellow-300 hover:to-yellow-400 text-gray-900 text-xl md:text-2xl font-black rounded-full shadow-xl hover:shadow-2xl transition-all transform hover:-translate-y-1"
+                  >
+                    Start Game 🚀
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          if (isGameOver) {
+            const winner = team1Score > team2Score ? "Team 1 Wins! 🔵" : team2Score > team1Score ? "Team 2 Wins! 🔴" : "It's a Tie! 🤝";
+            return (
+              <div className="h-screen bg-gradient-to-br from-indigo-500 via-purple-500 to-pink-500 flex flex-col items-center justify-center p-4 font-sans overflow-hidden">
+                <SoundToggle />
+                <div className="bg-white p-6 md:p-12 rounded-3xl shadow-2xl text-center max-w-2xl w-full flex flex-col items-center justify-center max-h-full">
+                  <h1 className="text-4xl md:text-6xl font-black text-transparent bg-clip-text bg-gradient-to-r from-purple-600 to-pink-600 mb-4 shrink-0">
+                    Game Over!
+                  </h1>
+                  <p className="text-3xl md:text-5xl font-bold text-gray-800 mb-6">{winner}</p>
+                  
+                  <div className="flex justify-center gap-8 md:gap-10 mb-6 w-full">
+                    <div className="text-center bg-blue-50 p-4 rounded-xl border-2 border-blue-200 flex-1">
+                      <p className="text-lg md:text-xl text-blue-800 font-bold mb-1">Team 1 Total</p>
+                      <p className="text-5xl md:text-6xl font-black text-blue-600">{team1Score}</p>
+                    </div>
+                    <div className="text-center bg-red-50 p-4 rounded-xl border-2 border-red-200 flex-1">
+                      <p className="text-lg md:text-xl text-red-800 font-bold mb-1">Team 2 Total</p>
+                      <p className="text-5xl md:text-6xl font-black text-red-600">{team2Score}</p>
+                    </div>
+                  </div>
+
+                  <button 
+                    onClick={resetGame}
+                    className="px-6 py-3 bg-indigo-600 text-white text-lg md:text-xl font-bold rounded-full hover:bg-indigo-700 shadow-lg transition-all transform hover:-translate-y-1 shrink-0 mt-4"
+                  >
+                    🔄 Return to Main Menu
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          const currentWord = gameWords[currentWordIndex];
+
+          return (
+            <div className="h-screen w-full bg-slate-100 flex flex-col items-center py-2 px-2 md:px-4 overflow-hidden relative">
+              <SoundToggle />
+              
+              <header className="mb-1 md:mb-2 text-center shrink-0 w-full max-w-4xl flex flex-col items-center relative mt-6 md:mt-2">
+                <h1 className="text-xl md:text-3xl font-black text-indigo-900 tracking-tight drop-shadow-sm leading-tight">
+                  Verb 3 Showdown 🏆
+                </h1>
+                <div className="flex items-center gap-2 mt-1">
+                  <p className="text-indigo-600 font-semibold text-[10px] md:text-sm">
+                    Word {currentWordIndex + 1} of {gameWords.length}
+                  </p>
+                  <span className="text-indigo-300">|</span>
+                  <p className={`font-bold text-[10px] md:text-sm px-2 py-0.5 rounded-md ${globalTimeLeft <= 60 ? 'bg-red-100 text-red-600 animate-pulse' : 'bg-indigo-100 text-indigo-700'}`}>
+                    ⏱️ Time Left: {formatGlobalTime(globalTimeLeft)}
+                  </p>
+                </div>
+              </header>
+
+              {renderScoreboard()}
+
+              <main className="w-full max-w-4xl bg-white rounded-2xl shadow-xl overflow-hidden border border-gray-100 flex flex-col flex-1 min-h-[250px]">
+                
+                <div className="flex-1 flex flex-col items-center justify-center p-2 bg-gradient-to-b from-white to-gray-50 relative overflow-hidden min-h-[120px] w-full">
+                  
+                  <div className="absolute top-2 right-2 md:top-4 md:right-4 z-10 flex flex-col items-center">
+                    <div className={`w-10 h-10 md:w-14 md:h-14 rounded-full flex items-center justify-center border-2 md:border-4 shadow-md transition-colors
+                      ${timeLeft === 0 ? 'bg-red-100 border-red-500' : 
+                        timeLeft <= 3 ? 'bg-orange-100 border-orange-500 animate-pulse' : 
+                        'bg-blue-50 border-blue-400'}`}>
+                      <span className={`text-lg md:text-xl font-black ${timeLeft === 0 ? 'text-red-600' : timeLeft <= 3 ? 'text-orange-600' : 'text-blue-600'}`}>
+                        {timeLeft}
+                      </span>
+                    </div>
+                  </div>
+
+                  {timeLeft === 0 && !showAnswer && (
+                    <div className="absolute top-2 left-2 md:top-4 md:left-4 z-10 bg-red-600 text-white px-2 py-1 md:px-3 md:py-2 rounded-lg shadow-lg animate-bounce max-w-[60%]">
+                      <span className="font-bold text-[10px] md:text-sm">⚠️ Time's Up! Steal!</span>
+                    </div>
+                  )}
+
+                  {/* Turn Indicator */}
+                  <div className={`mt-2 md:mt-4 px-3 py-1 md:px-5 md:py-1.5 rounded-full text-[10px] md:text-sm font-black shadow-sm border-2 ${currentTurn === 1 ? 'bg-blue-100 text-blue-800 border-blue-300' : 'bg-red-100 text-red-800 border-red-300'}`}>
+                    {currentTurn === 1 ? "👉 Team 1's Turn 🔵" : "👉 Team 2's Turn 🔴"}
+                  </div>
+
+                  <h2 className="text-gray-400 font-bold uppercase tracking-widest mb-1 text-[10px] md:text-xs mt-2 md:mt-4">Base Verb (V1)</h2>
+                  
+                  <div className="text-[clamp(3rem,10vh,8rem)] font-black text-gray-900 mb-1 md:mb-2 drop-shadow-md text-center leading-none w-full px-2 break-words">
+                    {currentWord.v1}
+                  </div>
+
+                  {showAnswer ? (
+                    <div className="animate-fade-in-up flex flex-col items-center w-full px-2">
+                      <h3 className="text-indigo-400 font-bold uppercase tracking-widest mt-1 mb-1 text-[10px] md:text-xs">Past Participle (V3)</h3>
+                      <div className="text-[clamp(2.5rem,8vh,6rem)] font-black text-indigo-600 text-center bg-indigo-50 px-4 py-2 md:px-6 md:py-3 rounded-xl border-2 border-indigo-200 shadow-inner w-full max-w-full break-words leading-none">
+                        {currentWord.v3}
+                      </div>
+                    </div>
+                  ) : (
+                    <button 
+                      onClick={handleShowAnswer}
+                      className="mt-2 md:mt-4 px-4 py-2 bg-gray-200 hover:bg-gray-300 text-gray-700 font-bold rounded-lg text-xs md:text-sm shadow transition-colors flex items-center gap-2 shrink-0"
+                    >
+                      👁️ Show Answer
+                    </button>
+                  )}
+                </div>
+
+                <div className="bg-gray-800 p-2 md:p-3 shrink-0">
+                  <div className="flex justify-between items-center mb-1.5">
+                    <p className="text-gray-400 text-[9px] md:text-xs font-bold tracking-widest uppercase">Teacher Controls</p>
+                    <div className="flex gap-2">
+                      <button 
+                        onClick={finishEarly} 
+                        className="px-2 py-1 bg-red-900 hover:bg-red-700 text-red-100 border border-red-500 rounded text-[10px] md:text-xs font-bold shadow transition-colors"
+                      >
+                        🛑 Finish Early
+                      </button>
+                      <button 
+                        onClick={() => { audioEngine.click(); setTimeLeft(10); setIsTimerRunning(true); }} 
+                        className="px-2 py-1 bg-gray-600 hover:bg-gray-500 text-white rounded text-[10px] md:text-xs font-bold shadow transition-colors"
+                      >
+                        ⏱️ Restart Word Timer
+                      </button>
+                    </div>
+                  </div>
+                  
+                  <div className="grid grid-cols-2 gap-2 mb-2">
+                    <div className="bg-gray-700 rounded-lg p-1.5 md:p-2 border border-gray-600">
+                      <h4 className="text-blue-400 font-bold text-[10px] md:text-xs mb-1 md:mb-1.5 text-center">🔵 Team 1</h4>
+                      <div className="flex flex-row gap-1">
+                        <button 
+                          onClick={() => handleCorrect(1)}
+                          className="flex-1 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded flex justify-center items-center text-[10px] md:text-xs transition-colors"
+                          title="+1 Blue"
+                        >
+                          ✅ Right
+                        </button>
+                        <button 
+                          onClick={() => handleWrong(1)}
+                          className="flex-1 py-1.5 bg-gray-600 hover:bg-gray-500 text-white font-bold rounded flex justify-center items-center text-[10px] md:text-xs transition-colors"
+                          title="+1 Red"
+                        >
+                          ❌ Wrong
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="bg-gray-700 rounded-lg p-1.5 md:p-2 border border-gray-600">
+                      <h4 className="text-red-400 font-bold text-[10px] md:text-xs mb-1 md:mb-1.5 text-center">🔴 Team 2</h4>
+                      <div className="flex flex-row gap-1">
+                        <button 
+                          onClick={() => handleCorrect(2)}
+                          className="flex-1 py-1.5 bg-red-600 hover:bg-red-500 text-white font-bold rounded flex justify-center items-center text-[10px] md:text-xs transition-colors"
+                          title="+1 Red"
+                        >
+                          ✅ Right
+                        </button>
+                        <button 
+                          onClick={() => handleWrong(2)}
+                          className="flex-1 py-1.5 bg-gray-600 hover:bg-gray-500 text-white font-bold rounded flex justify-center items-center text-[10px] md:text-xs transition-colors"
+                          title="+1 Blue"
+                        >
+                          ❌ Wrong
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <button 
+                    onClick={nextWord}
+                    disabled={!showAnswer}
+                    className={`w-full py-2 md:py-2.5 text-sm md:text-base font-black rounded-lg shadow-md transition-all flex justify-center items-center gap-2
+                      ${showAnswer 
+                        ? 'bg-gradient-to-r from-yellow-400 to-yellow-500 hover:from-yellow-300 hover:to-yellow-400 text-gray-900 transform hover:-translate-y-0.5' 
+                        : 'bg-gray-700 text-gray-500 cursor-not-allowed'}`}
+                  >
+                    {currentWordIndex === gameWords.length - 1 ? '🏁 Finish Game' : '➡️ Next Word'}
+                  </button>
+                </div>
+              </main>
+            </div>
+          );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<VerbShowdownGame />);
+    </script>
+</body>
+</html>
